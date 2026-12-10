@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a problem with a mod, ConstanceKit, or the Constance Mod Manager.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please fill in the sections below.
+        If the bug involves a specific mod, include its id and version.
+  - type: input
+    id: component
+    attributes:
+      label: Component
+      description: Which mod, library, or tool is affected?
+      placeholder: net.itsthesky.ConstanceDifficultyTweaker
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Version of the component, and of the game if relevant.
+      placeholder: "1.0.0 (game 1.0.0)"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, including what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce the behavior?
+      placeholder: |
+        1. Install ...
+        2. Launch the game
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Paste the relevant BepInEx log (`BepInEx/LogOutput.log`) or a stack trace.
+        It will be automatically formatted as code.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched for existing issues and this is not a duplicate.
+          required: true
+        - label: I am using the latest version of the component and of the game.
+          required: false

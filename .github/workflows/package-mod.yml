@@ -1,0 +1,241 @@
+name: Package mod
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Path to the mod's .csproj file.
+        required: true
+        type: string
+      dotnet-version:
+        description: .NET SDK version to install.
+        required: false
+        type: string
+        default: '10.0.301'
+      use-game-libs:
+        description: Add the private Constance.GameLibs feed. Set to false for repos that build against a local game install.
+        required: false
+        type: boolean
+        default: true
+      runs-on:
+        description: JSON runner label(s) for the package job, e.g. ["self-hosted", "constance"], or a single quoted name like "ubuntu-latest".
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+      constance-path:
+        description: Root of a Constance install on the runner, passed to restore/build as -p:ConstancePath. Leave empty when building against the Constance.GameLibs feed.
+        required: false
+        type: string
+        default: ''
+      mod-db-repo:
+        description: Repository (owner/name) to notify with a repository_dispatch on release.
+        required: false
+        type: string
+        default: 'constance-modding/mod-db'
+    secrets:
+      GAME_LIBS_TOKEN:
+        description: PAT with read:packages for the private game-libs feed. Falls back to GITHUB_TOKEN.
+        required: false
+      MOD_DB_DISPATCH_TOKEN:
+        description: Optional token allowed to send repository_dispatch to mod-db. Without it, the mod is picked up by the hourly run.
+        required: false
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  package:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check tag matches manifest version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::package-mod must run on a v* tag (got $GITHUB_REF)."
+            exit 1
+          fi
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          if [ ! -f manifest.json ]; then
+            echo "::error::manifest.json not found at repository root."
+            exit 1
+          fi
+          manifest_version="$(sed '1s/^\xEF\xBB\xBF//' manifest.json | jq -r '.version')"
+          if [ "$version" != "$manifest_version" ]; then
+            echo "::error::Tag '$tag' resolves to version '$version', but manifest.json declares '$manifest_version'."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version matches manifest.json."
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Check project version
+        env:
+          PROJECT: ${{ inputs.project }}
+          # Not named VERSION: MSBuild imports env vars as properties, so a VERSION env
+          # var would override the project's Version and make the check self-compare.
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+          CONSTANCE_PATH: ${{ inputs.constance-path }}
+        run: |
+          args=()
+          if [ -n "$CONSTANCE_PATH" ]; then args+=("-p:ConstancePath=$CONSTANCE_PATH"); fi
+          proj_version="$(dotnet msbuild "$PROJECT" -getProperty:Version "${args[@]}")"
+          if [ "$proj_version" != "$EXPECTED_VERSION" ]; then
+            echo "::warning::Tag/manifest version '$EXPECTED_VERSION' differs from the project Version property ('$proj_version'). Set <Version> or <VersionPrefix> in the project or Directory.Build.props to match."
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate manifest against mod-db schema
+        env:
+          SCHEMA_URL: https://raw.githubusercontent.com/constance-modding/mod-db/main/schema/manifest.schema.json
+        run: |
+          work="$RUNNER_TEMP/manifest-check"
+          mkdir -p "$work"
+          cd "$work"
+          curl -fsSL "$SCHEMA_URL" -o manifest.schema.json
+          npm install --no-save --loglevel=error ajv@8.17.1 ajv-formats@3.0.1
+          cat > validate-manifest.mjs <<'EOF'
+          import { readFileSync } from 'node:fs';
+          import Ajv from 'ajv/dist/2020.js';
+          import addFormats from 'ajv-formats';
+
+          const stripBom = (text) => text.replace(/^\uFEFF/, '');
+          const schema = JSON.parse(stripBom(readFileSync('manifest.schema.json', 'utf8')));
+          const manifest = JSON.parse(stripBom(readFileSync(process.env.GITHUB_WORKSPACE + '/manifest.json', 'utf8')));
+
+          const ajv = new Ajv({ allErrors: true });
+          addFormats(ajv);
+          const validate = ajv.compile(schema);
+
+          if (!validate(manifest)) {
+            console.error('manifest.json is invalid:');
+            console.error(JSON.stringify(validate.errors, null, 2));
+            process.exit(1);
+          }
+          console.log('manifest.json is valid.');
+          EOF
+          node validate-manifest.mjs
+
+      - name: Configure NuGet feeds
+        env:
+          USE_GAME_LIBS: ${{ inputs.use-game-libs }}
+          FEED_TOKEN: ${{ secrets.GAME_LIBS_TOKEN || secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          cfg="$RUNNER_TEMP/nuget.ci.config"
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<configuration>' '  <packageSources>' '    <clear />' \
+            '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />' \
+            '    <add key="bepinex" value="https://nuget.bepinex.dev/v3/index.json" />' \
+            '  </packageSources>' '</configuration>' > "$cfg"
+          if [ "$USE_GAME_LIBS" = "true" ]; then
+            dotnet nuget add source "https://nuget.pkg.github.com/constance-modding/index.json" \
+              --name constance-modding --username "$ACTOR" --password "$FEED_TOKEN" \
+              --store-password-in-clear-text --configfile "$cfg"
+          fi
+          echo "NUGET_CI_CONFIG=$cfg" >> "$GITHUB_ENV"
+
+      - name: Restore
+        env:
+          PROJECT: ${{ inputs.project }}
+          CONSTANCE_PATH: ${{ inputs.constance-path }}
+        run: |
+          args=()
+          if [ -n "$CONSTANCE_PATH" ]; then args+=("-p:ConstancePath=$CONSTANCE_PATH"); fi
+          dotnet restore "$PROJECT" --configfile "$NUGET_CI_CONFIG" "${args[@]}"
+
+      - name: Build
+        env:
+          PROJECT: ${{ inputs.project }}
+          CONSTANCE_PATH: ${{ inputs.constance-path }}
+        run: |
+          args=()
+          if [ -n "$CONSTANCE_PATH" ]; then args+=("-p:ConstancePath=$CONSTANCE_PATH"); fi
+          dotnet build "$PROJECT" -c Release --no-restore "${args[@]}"
+
+      - name: Create release zip
+        id: zip
+        env:
+          PROJECT: ${{ inputs.project }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CONSTANCE_PATH: ${{ inputs.constance-path }}
+        run: |
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          zip_name="${repo_name}-${VERSION}.zip"
+          zip_path="${GITHUB_WORKSPACE}/${zip_name}"
+
+          stage="$(mktemp -d)/package"
+          mkdir -p "$stage/plugins"
+
+          cp manifest.json "$stage/"
+          if [ -f icon.png ]; then cp icon.png "$stage/"; fi
+          if [ -d assets ]; then cp -r assets "$stage/"; fi
+
+          args=()
+          if [ -n "$CONSTANCE_PATH" ]; then args+=("-p:ConstancePath=$CONSTANCE_PATH"); fi
+          built_dll="$(dotnet msbuild "$PROJECT" -getProperty:TargetPath -p:Configuration=Release "${args[@]}")"
+          if [ -z "$built_dll" ] || [ ! -f "$built_dll" ]; then
+            echo "::error::Built assembly not found at '$built_dll' (TargetPath of $PROJECT with Configuration=Release)."
+            exit 1
+          fi
+          cp "$built_dll" "$stage/plugins/"
+
+          items="manifest.json plugins"
+          if [ -f "$stage/icon.png" ]; then items="$items icon.png"; fi
+          if [ -d "$stage/assets" ]; then items="$items assets"; fi
+
+          (cd "$stage" && zip -r -q "$zip_path" $items)
+          echo "zip=$zip_name" >> "$GITHUB_OUTPUT"
+          echo "Created $zip_name:"
+          unzip -l "$zip_path"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.zip.outputs.zip }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ZIP_NAME" --clobber
+          else
+            prerelease=()
+            if [[ "$VERSION" == *-* ]]; then prerelease+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" "$ZIP_NAME" \
+              --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
+          fi
+
+      - name: Notify mod-db
+        env:
+          MOD_DB_DISPATCH_TOKEN: ${{ secrets.MOD_DB_DISPATCH_TOKEN }}
+          MOD_DB_REPO: ${{ inputs.mod-db-repo }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$MOD_DB_DISPATCH_TOKEN" ]; then
+            echo "MOD_DB_DISPATCH_TOKEN is not set; skipping repository_dispatch."
+            echo "The release will be picked up by mod-db's hourly run."
+            exit 0
+          fi
+          if curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $MOD_DB_DISPATCH_TOKEN" \
+            "https://api.github.com/repos/$MOD_DB_REPO/dispatches" \
+            -d "{\"event_type\":\"mod-released\",\"client_payload\":{\"repo\":\"$REPO\",\"version\":\"$VERSION\"}}"; then
+            echo "Sent mod-released dispatch to $MOD_DB_REPO."
+          else
+            echo "::warning::repository_dispatch failed; mod-db will pick the release up on its hourly run."
+          fi

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Add or update a mod in the index
+    url: https://github.com/constance-modding/mod-db/issues/new/choose
+    about: Use the "add my mod" form in the mod-db repository to get your mod indexed.

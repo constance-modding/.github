@@ -1,0 +1,104 @@
+name: .NET build
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Path to the solution (.sln/.slnx) or project (.csproj) to build and test.
+        required: true
+        type: string
+      dotnet-version:
+        description: .NET SDK version to install.
+        required: false
+        type: string
+        default: '10.0.301'
+      use-game-libs:
+        description: Add the private Constance.GameLibs feed. Set to false for repos that build against a local game install.
+        required: false
+        type: boolean
+        default: true
+      run-tests:
+        description: Run dotnet test after building.
+        required: false
+        type: boolean
+        default: true
+      os:
+        description: JSON array of runner labels, e.g. ["ubuntu-latest", "windows-latest"].
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+    secrets:
+      GAME_LIBS_TOKEN:
+        description: PAT with read:packages for the private game-libs feed. Falls back to GITHUB_TOKEN.
+        required: false
+
+env:
+  CI: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJson(inputs.os) }}
+    env:
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Configure NuGet feeds
+        env:
+          USE_GAME_LIBS: ${{ inputs.use-game-libs }}
+          FEED_TOKEN: ${{ secrets.GAME_LIBS_TOKEN || secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          cfg="$RUNNER_TEMP/nuget.ci.config"
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<configuration>' '  <packageSources>' '    <clear />' \
+            '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />' \
+            '    <add key="bepinex" value="https://nuget.bepinex.dev/v3/index.json" />' \
+            '  </packageSources>' '</configuration>' > "$cfg"
+          skip_game_libs=false
+          if [ "$USE_GAME_LIBS" = "true" ]; then
+            if [ "$FORK_PR" = "true" ]; then
+              echo "::notice::Fork PR: game-libs build skipped, a maintainer must re-run from a branch"
+              skip_game_libs=true
+            else
+              dotnet nuget add source "https://nuget.pkg.github.com/constance-modding/index.json" \
+                --name constance-modding --username "$ACTOR" --password "$FEED_TOKEN" \
+                --store-password-in-clear-text --configfile "$cfg"
+            fi
+          fi
+          echo "SKIP_GAME_LIBS_BUILD=$skip_game_libs" >> "$GITHUB_ENV"
+          echo "NUGET_CI_CONFIG=$cfg" >> "$GITHUB_ENV"
+
+      - name: Restore
+        if: env.SKIP_GAME_LIBS_BUILD != 'true'
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: dotnet restore "$PROJECT" --configfile "$NUGET_CI_CONFIG"
+
+      - name: Build
+        if: env.SKIP_GAME_LIBS_BUILD != 'true'
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: dotnet build "$PROJECT" -c Release --no-restore
+
+      - name: Test
+        if: ${{ inputs.run-tests && env.SKIP_GAME_LIBS_BUILD != 'true' }}
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: dotnet test "$PROJECT" -c Release --no-build --no-restore

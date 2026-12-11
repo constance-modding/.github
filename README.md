@@ -85,7 +85,7 @@ jobs:
       packages: read
     uses: constance-modding/.github/.github/workflows/package-mod.yml@v1
     with:
-      project: src/ConstanceDifficultyTweaker/ConstanceDifficultyTweaker.csproj
+      project: src/DifficultyTweaker/DifficultyTweaker.csproj
     secrets: inherit
 ```
 

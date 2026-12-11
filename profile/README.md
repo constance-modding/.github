@@ -13,7 +13,7 @@ into a released, indexed mod.
 | [ConstanceKit](https://github.com/constance-modding/ConstanceKit) | The shared BepInEx library mods build against: settings, events, localization, scene/UI helpers. Published as a NuGet package and as a mod the manager installs. |
 | [Constance Mod Manager](https://github.com/constance-modding/mod-manager) | Desktop app (Windows / Linux) that installs, updates, and launches mods from the index. Built on Avalonia. |
 | [mod-db](https://github.com/constance-modding/mod-db) | The public index. Each mod is an entry pointing at its releases; a builder turns them into [`database.json`](https://constance-modding.github.io/mod-db/database.json). |
-| [ConstanceDifficultyTweaker](https://github.com/constance-modding/ConstanceDifficultyTweaker) | The reference mod: copy its structure to publish your own. |
+| [DifficultyTweaker](https://github.com/constance-modding/DifficultyTweaker) | The reference mod: copy its structure to publish your own. |
 | [.github](https://github.com/constance-modding/.github) | This repository: the org page, issue templates, and the reusable `package-mod` / `dotnet-build` workflows. |
 
 `game-libs` is a private repository that produces reference-only game assemblies so CI can
@@ -52,7 +52,7 @@ compile mods without the game installed. Only organization repositories use it.
    zips (`manifest.json` + `icon.png` + `plugins/` + `assets/`), publishes a GitHub release, and
    notifies the index.
 
-See the [ConstanceDifficultyTweaker](https://github.com/constance-modding/ConstanceDifficultyTweaker)
+See the [DifficultyTweaker](https://github.com/constance-modding/DifficultyTweaker)
 repository for a complete, working example.
 
 ## Get indexed
